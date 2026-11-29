@@ -136,7 +136,11 @@ Each day on the door and cavity boards has a **⇅ Due** button
 first, as that day's running order (`/api/schedule/priorities`, the same order a
 drag sets and the Factory floor follows); it asks first if the day already has
 one. Cavity days now read that running order too, keyed by step (`cav_prep`,
-`cav_make`). Powdercoat days need no button: their SO groups always sort by due.
+`cav_make`), and powdercoat days by `pc_pick` / `pc_prep` / `pc_coat` /
+`pc_pack`: there each SO group carries its position as a number and can be
+dragged up or down inside its own step (`reorderPcsStep()`, saved to the same
+`day_priorities`). Unranked orders follow by due date, and the Factory floor's
+By day view works down the same order on every line.
 
 A card is a piece of one booking at one stage. `applyCardMove()` moves the
 whole booking when the card is all of it and splits that many doors off onto

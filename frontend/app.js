@@ -2026,7 +2026,7 @@
   // Holding grouped by sales order instead of colour, so one order's parts can
   // be pulled onto a day together. Soonest due first; the head shows the order's
   // customer and the colours in it, and drags the whole order like a batch.
-  function pcsSoGroupsHTML(jobs, zoneKey, showStatus) {
+  function pcsSoGroupsHTML(jobs, zoneKey, showStatus, ranked) {
     const groups = new Map();
     for (const j of jobs) {
       const k = soLabel(j.sales_order_no);
@@ -2036,8 +2036,12 @@
     const internal = new Map(((state.powdercoat && state.powdercoat.rows) || []).map((r) => [r.prod_order_no, r.internal_for || []]));
     return Array.from(groups.entries())
       .map(([so, list]) => ({ so, list: list.sort(pcsByDue) }))
-      .sort((a, b) => pcsByDue(a.list[0], b.list[0]) || a.so.localeCompare(b.so))
-      .map(({ so, list }) => {
+      // On a day the saved running order leads (priorityOf, the same store the
+      // door board uses, keyed by the step); anything not ranked follows by due.
+      .sort((a, b) =>
+        (ranked ? priorityOf(ranked.dKey, ranked.stage, a.so) - priorityOf(ranked.dKey, ranked.stage, b.so) : 0) ||
+        pcsByDue(a.list[0], b.list[0]) || a.so.localeCompare(b.so))
+      .map(({ so, list }, position) => {
         const groupKey = `pcs:${zoneKey}|so:${so}`;
         const open = state.expanded.has(groupKey);
         const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no }));
@@ -2065,11 +2069,12 @@
           ? `<span class="${overdue ? "text-critical" : ""}">Due ${fmtDate(due)}</span>`
           : '<span class="cell-muted">No due date</span>';
         return `<div class="schedule-group pc-group">
-          <div class="schedule-group-head pc-group-head pc-so-head${done ? " is-pc-done" : ""}" draggable="true" data-group-key="${escapeAttr(groupKey)}"
+          <div class="schedule-group-head pc-group-head pc-so-head${done ? " is-pc-done" : ""}" draggable="true" data-group-key="${escapeAttr(groupKey)}"${ranked ? ` data-so="${escapeAttr(so)}"` : ""}
                data-group-jobs="${escapeAttr(JSON.stringify(payload))}"
                title="Drag to move all ${list.length} job${list.length === 1 ? "" : "s"} on ${escapeAttr(so)} together">
             <div class="schedule-group-top">
               <span class="schedule-group-chevron">${open ? "▾" : "▸"}</span>
+              ${ranked ? `<span class="group-rank" title="Priority ${position + 1} in this step today — drag up or down to change it">${position + 1}</span>` : ""}
               <span class="pc-group-name">${escapeAttr(so)}</span>
               <span class="pc-so-swatches">${swatches}</span>
             </div>
@@ -2178,13 +2183,14 @@
           const here = pieces.filter((p) => p.pcStage === st);
           return `<div class="schedule-stage-section pc-section-${st}">
             <div class="schedule-stage-label">${escapeAttr(stageLabel(st))}${here.length ? " — " + fmtQtyTotals(here) : ""}</div>
-            <div class="schedule-dropzone pcs-dropzone" data-date="${dKey}">${pcsSoGroupsHTML(here, dKey + "|" + st, false)}</div>
+            <div class="schedule-dropzone pcs-dropzone" data-date="${dKey}" data-stage="${st}">${pcsSoGroupsHTML(here, dKey + "|" + st, false, { dKey, stage: st })}</div>
           </div>`;
         }).join("");
         return `<div class="schedule-day ${dKey === todayK ? "is-today" : ""}">
           <div class="schedule-day-head">
             <span class="day-label">${fmtDayDate(day)}</span>
             <span class="pc-day-colours">${colourCount ? `${colourCount} colour${colourCount === 1 ? "" : "s"}` : ""}</span>
+            <button class="print-btn day-sort-btn" type="button" data-sort-date="${dKey}" title="Put each step's orders in due-date order, soonest first">⇅ Due</button>
             <button class="print-btn" type="button" data-pcs-print="${dKey}" title="Print this day">🖶</button>
           </div>
           ${sections}
@@ -2193,6 +2199,14 @@
       .join("");
 
     wirePcsBoard();
+    // ⇅ Due puts each step back in due-date order, replacing a hand-set one.
+    wireDaySortButtons("#pcs-board", (dKey) => {
+      const pieces = all.filter((j) => (j.scheduled_date || "").slice(0, 10) === dKey).flatMap(pcsPieces);
+      return PC_STAGES.map((st) => ({
+        id: st,
+        cards: pieces.filter((p) => p.pcStage === st).map((p) => ({ so: p.sales_order_no, due: p.due_date })),
+      }));
+    }, async () => { await loadSchedule(); renderPcsSchedule(); });
     wireBoardScrollTop("pcs-scroll-top", "pcs-board");
     renderNowStrip($("#pcs-now"), "powdercoat");
   }
@@ -2359,7 +2373,10 @@
         const jobs = el.dataset.groupJobs
           ? JSON.parse(el.dataset.groupJobs)
           : [{ pro: el.dataset.pro, wc: el.dataset.wc }];
-        e.dataTransfer.setData("text/plain", JSON.stringify({ jobs }));
+        const zone = el.closest(".pcs-dropzone");
+        const from = el.dataset.so && zone && zone.dataset.stage
+          ? { date: zone.dataset.date, stage: zone.dataset.stage, so: el.dataset.so } : null;
+        e.dataTransfer.setData("text/plain", JSON.stringify({ jobs, from }));
         e.dataTransfer.effectAllowed = "move";
       });
     });
@@ -2392,11 +2409,17 @@
       zone.addEventListener("dragover", (e) => {
         e.preventDefault();
         zone.classList.add("is-dragover");
+        // Over its own step, a drop is a re-order: show the line where it lands.
+        if (zone.dataset.stage) markDropSlot(zone, e.clientY);
       });
-      zone.addEventListener("dragleave", () => zone.classList.remove("is-dragover"));
+      zone.addEventListener("dragleave", () => {
+        zone.classList.remove("is-dragover");
+        clearDropSlots(zone);
+      });
       zone.addEventListener("drop", async (e) => {
         e.preventDefault();
         zone.classList.remove("is-dragover");
+        clearDropSlots(zone);
         let d;
         try {
           d = JSON.parse(e.dataTransfer.getData("text/plain"));
@@ -2405,6 +2428,11 @@
         }
         const jobs = (d && d.jobs) || [];
         if (!jobs.length) return;
+        // Dropped back into the step it came from: a new priority, not a move.
+        if (d.from && zone.dataset.stage && d.from.date === zone.dataset.date && d.from.stage === zone.dataset.stage) {
+          await reorderPcsStep(zone, d.from.so, e.clientY);
+          return;
+        }
         // Holding keeps where a job is up to; a day sets both the day and that.
         // Only the day is set here. Which section a job sits in is how far the
         // floor has got with it.
@@ -2415,6 +2443,25 @@
     $$("#sub-schedule .print-btn[data-pcs-print]").forEach((btn) => {
       btn.addEventListener("click", () => printPcsDay(btn.dataset.pcsPrint));
     });
+  }
+
+  // One SO moved up or down within its step on a day. The whole step is saved,
+  // top to bottom, so every position means something relative to the others.
+  async function reorderPcsStep(zone, so, clientY) {
+    const heads = [...zone.querySelectorAll(":scope > .schedule-group > .pc-so-head")];
+    const order = heads.map((h) => h.dataset.so).filter(Boolean);
+    const index = dropIndexAt(zone, clientY);
+    const removedAbove = order.slice(0, index).filter((s) => s === so).length;
+    const rest = order.filter((s) => s !== so);
+    rest.splice(index - removedAbove, 0, so);
+    if (rest.join("|") === order.join("|")) return; // dropped where it was
+    try {
+      await postJSON("/api/schedule/priorities", { date: zone.dataset.date, section: zone.dataset.stage, order: rest });
+      await loadSchedule();
+      renderPcsSchedule();
+    } catch (err) {
+      if (!err.needsSignIn) notifyError(err, "Couldn't change the priority order.");
+    }
   }
 
   function printPcsDay(dKey) {
@@ -3093,7 +3140,8 @@
       // Cavities have no running order of their own yet, so theirs is by date.
       const section = (scheduleSections().find((s) => s.stages.includes(stage)) || {}).id;
       for (const b of bucketRows) {
-        b.rank = isDoors ? priorityOf(dayK, section, soLabel(b.r.sales_order_no)) : 0;
+        // Doors rank by department, the other lines by their own step.
+        b.rank = priorityOf(dayK, isDoors ? section : stage, soLabel(b.r.sales_order_no));
       }
       bucketRows.sort(
         (a, b) =>
