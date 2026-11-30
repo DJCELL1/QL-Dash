@@ -1616,6 +1616,24 @@ def _default_sub_status(rec: dict) -> str:
     return "ready_despatch"
 
 
+def _delivery_due(r: dict) -> tuple[str | None, int | None, bool]:
+    """A powdercoat row's due date, days to go, and whether it is late.
+
+    Counted to the Shipment Date, the day the order is due to the customer, and
+    to the Operation Due Date only where BC gave no shipment date, the same
+    rule the door, cavity and floor boards use (`_group_records`). The
+    operation date is the shop's own target and runs ahead of delivery.
+    """
+    due_raw = r.get("shipment_date") or r.get("operation_due_date")
+    if not due_raw:
+        return None, None, False
+    try:
+        days = (datetime.fromisoformat(due_raw).date() - date.today()).days
+    except ValueError:
+        return due_raw, None, False
+    return due_raw, days, bool(r.get("is_open")) and days < 0
+
+
 @app.get("/api/subcontractors")
 def api_subcontractors():
     snap = _merged_sub_snapshot()
@@ -1649,6 +1667,7 @@ def api_subcontractors():
         if not pro or not wc:
             continue
         key = (pro, wc)
+        due_raw, due_days, due_late = _delivery_due(r)
         job = jobs.get(key)
         if job is None:
             saved = stored.get(key, {})
@@ -1667,10 +1686,11 @@ def api_subcontractors():
                 "colour": matcher.match(r.get("colour_code"), r.get("colour_description"), pro),
                 "sub_po": r.get("comments"),
                 "eta_note": r.get("potential_back_order_comment"),
-                "due_date": r.get("operation_due_date"),
+                "due_date": due_raw,
+                "operation_due_date": r.get("operation_due_date"),
                 "shipment_date": r.get("shipment_date"),
-                "due_in_days": r.get("due_in_days"),
-                "overdue": r.get("overdue"),
+                "due_in_days": due_days,
+                "overdue": due_late,
                 "shortage": bool(r.get("shortage")),
                 "qty": r.get("quantity") or 0,
                 "remaining_qty": r.get("operation_remaining_qty") or 0,
@@ -1684,10 +1704,10 @@ def api_subcontractors():
             }
         else:
             # keep the earliest due date and worst-case flags across the PRO's lines
-            if r.get("operation_due_date") and (not job["due_date"] or r["operation_due_date"] < job["due_date"]):
-                job["due_date"] = r["operation_due_date"]
-                job["due_in_days"] = r.get("due_in_days")
-            job["overdue"] = job["overdue"] or r.get("overdue")
+            if due_raw and (not job["due_date"] or due_raw < job["due_date"]):
+                job["due_date"] = due_raw
+                job["due_in_days"] = due_days
+            job["overdue"] = job["overdue"] or due_late
             job["shortage"] = job["shortage"] or bool(r.get("shortage"))
             if not job["eta_note"] and r.get("potential_back_order_comment"):
                 job["eta_note"] = r["potential_back_order_comment"]

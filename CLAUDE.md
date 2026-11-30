@@ -238,6 +238,13 @@ adds it back from the last export that had it (`sub_jobs_on_a_day()`,
 `posted: true`), and `_pro_totals()` does the same for `/api/powdercoat`, so its
 units sit ticked in Pack. A posted job never comes back to Holding.
 
+The date on every powdercoat card, group and Holding sort is the Shipment Date,
+the day the order is due to the customer (`_delivery_due()` in `/api/subcontractors`),
+falling back to the Operation Due Date only where BC left it blank, and
+"overdue" counts from it. The door, cavity and floor boards already did this in
+`_group_records()`; the Aluminium doors overview table still lists the Operation
+Due Date.
+
 Each card is filled with its powder colour (text light or dark by `inkOn()`),
 with the client name (first two words) and SO at the top. Jobs gather by colour everywhere on that board, batched on the matched colour's
 `key`: `col:<chart code>` however the job got there (name, alias or set by
