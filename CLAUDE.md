@@ -349,6 +349,15 @@ it is completed (a Complete button per job, tick several for
 `/api/work/set`). Admins also get **Release**, `POST /api/picking/release`,
 which sends a job that can't be picked back to Holding so it isn't stranded.
 
+A job with more than one material line (`g["lines"]`, one per item on the PRO,
+each with its own quantity from `_group_records()`) gets a ▸ on the Picking tab
+that opens each line with what's picked and what's outstanding. A line is set by
+`POST /api/picking/line`, stored in `pick_lines`, and the job's own first-step
+count becomes the sum of its lines, so picking the last line completes the job.
+The PRO's count stays the truth (`_pick_line_state()`): all or none picked
+shows every line that way, and a count moved some other way, such as a floor
+tick, is spread over the lines in order. A single-line job has no lines to show.
+
 On the boards the same rule is drawn client-side from each row's `<stage>_done`:
 `locked` cards (`data-locked="1"`) are `draggable="false"` with no
 split/remove/join buttons and a disabled tick, and `applyCardMove()` skips them.

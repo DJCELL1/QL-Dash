@@ -5,6 +5,7 @@
     view: "joinery",
     picking: null,          // /api/picking: jobs planned onto a day, waiting on picking
     pickSelected: new Set(), // "line|PRO" ticked on the Picking tab
+    pickOpen: new Set(),     // "line|PRO" whose material lines are showing
     // Hosted there's no Downloads folder, so "no data" messages have to point at
     // the Upload button instead. Assumed true until /api/status says otherwise.
     hasWatchFolder: true,
@@ -6957,20 +6958,41 @@
       const rows = l.items.map((i) => {
         const key = `${l.line}|${i.prod_order_no}`;
         const behind = i.scheduled_date < today;
+        const lines = i.lines || [];
+        const open = lines.length > 0 && state.pickOpen.has(key);
+        const linesDone = lines.filter((x) => x.picked >= x.qty - 0.001).length;
+        const lineRows = open
+          ? `<tr class="pick-lines-row"><td></td><td colspan="8"><table class="pick-lines">
+              <thead><tr><th>Item</th><th>Description</th><th>Qty</th><th>Picked</th><th>Outstanding</th><th></th></tr></thead>
+              <tbody>${lines.map((x) => {
+                const left = Math.max(0, x.qty - x.picked);
+                const full = left < 0.001;
+                return `<tr class="${full ? "is-line-picked" : ""}" data-key="${escapeAttr(key)}" data-line="${l.line}" data-pro="${escapeAttr(i.prod_order_no)}" data-item="${escapeAttr(x.key)}" data-qty="${x.qty}">
+                  <td class="cell-primary">${escapeAttr(x.item_no || "")}</td>
+                  <td>${escapeAttr(x.description || "")}</td>
+                  <td>${fmtNum(x.qty)} ${escapeAttr(x.uom || "")}</td>
+                  <td><input type="number" class="pick-line-qty" min="0" max="${x.qty}" step="any" value="${x.picked}" aria-label="Picked"></td>
+                  <td>${full ? '<span class="sc-done">✓ picked</span>' : `<span class="text-warning">${fmtNum(left)} to pick</span>`}</td>
+                  <td>${full ? '<button class="btn pick-line-undo" type="button">Undo</button>' : '<button class="btn pick-line-all" type="button">Picked</button>'}</td>
+                </tr>`;
+              }).join("")}</tbody></table></td></tr>`
+          : "";
         return `<tr data-key="${escapeAttr(key)}" data-line="${l.line}" data-pro="${escapeAttr(i.prod_order_no)}" data-step="${l.step}" data-total="${i.total_qty}">
           <td class="col-pick"><input type="checkbox" class="pick-sel" ${state.pickSelected.has(key) ? "checked" : ""} aria-label="Select ${escapeAttr(i.prod_order_no)}"></td>
           <td class="${behind ? "text-critical" : ""}">${fmtDayDate(parseDateKey(i.scheduled_date))}${behind ? " (behind)" : ""}</td>
-          <td class="cell-primary">${escapeAttr(i.prod_order_no)}</td>
+          <td class="cell-primary">${lines.length ? `<button class="pick-toggle" type="button" aria-expanded="${open}" title="Show the material lines">${open ? "▾" : "▸"}</button> ` : ""}${escapeAttr(i.prod_order_no)}</td>
           <td>${escapeAttr(soLabel(i.sales_order_no))}</td>
           <td title="${escapeAttr(i.source_name || "")}">${escapeAttr(shortClient(i.source_name))}</td>
           <td>${escapeAttr(i.item_summary || "")}${i.shortage ? ' <span class="text-critical" title="Material shortage on this job">short</span>' : ""}</td>
           <td>${i.due_date ? fmtDate(i.due_date) : "—"}</td>
-          <td class="pick-count"><input type="number" class="pick-qty" min="0" max="${i.total_qty}" step="any" value="${i.picked}" aria-label="Picked so far"> of ${fmtNum(i.total_qty)}</td>
+          <td class="pick-count">${lines.length
+            ? `${fmtNum(i.picked)} of ${fmtNum(i.total_qty)} · ${linesDone} of ${lines.length} lines`
+            : `<input type="number" class="pick-qty" min="0" max="${i.total_qty}" step="any" value="${i.picked}" aria-label="Picked so far"> of ${fmtNum(i.total_qty)}`}</td>
           <td class="pick-actions">
             <button class="btn btn-primary pick-done" type="button">Complete</button>
             ${state.isAdmin ? '<button class="btn pick-release" type="button" title="Take it off its day, back to Holding">Release</button>' : ""}
           </td>
-        </tr>`;
+        </tr>${lineRows}`;
       }).join("");
       return `<div class="picking-line">
         <h3 class="picking-line-title">${escapeAttr(l.label)} <span class="picking-step">${escapeAttr(l.step_label)}</span>
@@ -7005,6 +7027,40 @@
       }
     };
 
+    $$("#picking-lines .pick-toggle").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.closest("tr").dataset.key;
+        if (state.pickOpen.has(key)) state.pickOpen.delete(key);
+        else state.pickOpen.add(key);
+        renderPicking();
+      });
+    });
+    const setLine = async (tr, picked) => {
+      pickingError("");
+      try {
+        await postJSON("/api/picking/line", {
+          prod_order_no: tr.dataset.pro, line: tr.dataset.line, item_key: tr.dataset.item, picked,
+        });
+        await afterPicking();
+      } catch (err) {
+        if (!err.needsSignIn) pickingError(err.message || "Couldn't save that.");
+        await loadPicking();
+        renderPicking();
+      }
+    };
+    $$("#picking-lines .pick-line-qty").forEach((inp) => {
+      inp.addEventListener("change", () => {
+        const tr = inp.closest("tr");
+        setLine(tr, Math.max(0, Math.min(Number(tr.dataset.qty), Number(inp.value) || 0)));
+      });
+    });
+    $$("#picking-lines .pick-line-all").forEach((btn) => {
+      btn.addEventListener("click", () => { const tr = btn.closest("tr"); setLine(tr, Number(tr.dataset.qty)); });
+    });
+    $$("#picking-lines .pick-line-undo").forEach((btn) => {
+      btn.addEventListener("click", () => setLine(btn.closest("tr"), 0));
+    });
+
     $$("#picking-lines .pick-sel").forEach((box) => {
       box.addEventListener("change", () => {
         const key = box.closest("tr").dataset.key;
@@ -7015,7 +7071,7 @@
     });
     $$("#picking-lines .pick-all").forEach((box) => {
       box.addEventListener("change", () => {
-        box.closest("table").querySelectorAll("tbody tr").forEach((tr) => {
+        box.closest("table").querySelectorAll("tbody tr[data-pro]:not([data-item])").forEach((tr) => {
           if (box.checked) state.pickSelected.add(tr.dataset.key);
           else state.pickSelected.delete(tr.dataset.key);
         });

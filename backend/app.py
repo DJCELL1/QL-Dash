@@ -37,6 +37,8 @@ from db import (
     get_sales_order_wms,
     get_schedule_entry,
     get_stage_progress,
+    get_pick_lines,
+    set_pick_line,
     get_work_hours,
     history_counts,
     init_db,
@@ -746,6 +748,7 @@ def _group_records(records: list[dict]) -> dict[str, dict]:
             "source_name": r.get("source_name"),
             "items": [],
             "item_nos": [],
+            "lines": [],
             "due_dates": [],
             "comments": [],
             "operations": operations.get(pro, set()),
@@ -763,6 +766,14 @@ def _group_records(records: list[dict]) -> dict[str, dict]:
             g["items"].append(r["item_description"])
         if r.get("item_no"):
             g["item_nos"].append(r["item_no"])
+        # Each material line, with its own quantity, for picking it off one by one.
+        g["lines"].append({
+            "key": _item_key,
+            "item_no": r.get("item_no"),
+            "description": r.get("item_description"),
+            "qty": r.get("quantity") or 0,
+            "uom": r.get("uom") or "EA",
+        })
         # BC's Comments column is where a warehouse movement number is written.
         # The back-order comment is checked too, in case it's typed there.
         for field in ("comments", "potential_back_order_comment"):
@@ -2157,11 +2168,37 @@ def _planned_days(line_id: str) -> dict[str, str]:
     return days
 
 
+def _pick_line_state(g: dict, picked: float, stored: dict) -> list[dict]:
+    """A job's material lines with how much of each is picked.
+
+    The PRO's own count is the truth: all picked or none picked means every line
+    is, whatever was stored. In between, the stored line picks are used when
+    they add up to it; if the count was moved some other way (a tick on the
+    floor) they're filled in line order instead, so the lines never disagree
+    with the total."""
+    lines = g.get("lines") or []
+    total = g["total_qty"]
+    if picked >= total - 1e-9:
+        vals = [l["qty"] for l in lines]
+    elif picked <= 1e-9:
+        vals = [0.0 for _ in lines]
+    else:
+        vals = [min(stored.get(l["key"], 0) or 0, l["qty"]) for l in lines]
+        if abs(sum(vals) - picked) > 1e-6:
+            left, vals = picked, []
+            for l in lines:
+                v = min(l["qty"], left)
+                vals.append(v)
+                left -= v
+    return [{**l, "picked": v} for l, v in zip(lines, vals)]
+
+
 def _waiting_on_pick(line_id: str) -> dict[str, dict]:
     """The jobs on this line that are planned onto a day and not yet picked."""
     first = _first_step(line_id)
     _, grouped = _pro_totals(LINES[line_id]["dataset"])
     progress = get_all_stage_progress()
+    stored = get_pick_lines()
     out: dict[str, dict] = {}
     for pro, day in _planned_days(line_id).items():
         g = grouped.get(pro)
@@ -2182,6 +2219,8 @@ def _waiting_on_pick(line_id: str) -> dict[str, dict]:
             "total_qty": total,
             "picked": picked,
             "shortage": bool(g.get("shortage")),
+            # Only a job with more than one material line has lines to show.
+            "lines": _pick_line_state(g, picked, stored.get(pro, {})) if len(g.get("lines") or []) > 1 else [],
         }
     return out
 
@@ -2225,6 +2264,52 @@ def _require_picked(pro: str, stages: list[str], line: dict, existing: dict, up_
     picked = existing.get(f"{stages[0]}_done") or 0
     if line_id and up_to > picked and pro in _waiting_on_pick(line_id):
         raise HTTPException(status_code=400, detail=_wait_message(pro, line_id, "going further"))
+
+
+class PickLineSet(BaseModel):
+    prod_order_no: str
+    line: str
+    item_key: str
+    picked: float = Field(ge=0)
+
+
+@app.post("/api/picking/line")
+def api_picking_line(request: Request, body: PickLineSet):
+    """Set how much of one material line is picked. The job's own picking count
+    becomes the sum of its lines, so completing the last line completes it."""
+    if body.line not in LINES:
+        raise HTTPException(status_code=400, detail=f"line must be one of {', '.join(LINES)}")
+    line = LINES[body.line]
+    first = _first_step(body.line)
+    _, grouped = _pro_totals(line["dataset"])
+    g = grouped.get(body.prod_order_no)
+    if not g or not g["total_qty"]:
+        raise HTTPException(status_code=404, detail=f"{body.prod_order_no} isn't in the latest {line['label'].lower()} export.")
+    total = g["total_qty"]
+    existing = dict(get_stage_progress(body.prod_order_no) or {})
+    now = min(existing.get(f"{first}_done") or 0, total)
+    state = _pick_line_state(g, now, get_pick_lines().get(body.prod_order_no, {}))
+    target = next((l for l in state if l["key"] == body.item_key), None)
+    if target is None:
+        raise HTTPException(status_code=404, detail=f"{body.prod_order_no} has no such line.")
+    values = {l["key"]: l["picked"] for l in state}
+    values[body.item_key] = min(body.picked, target["qty"])
+    done = sum(values.values())
+    if abs(done - total) < 1e-6:
+        done = total
+    stages = list(line["stages"])
+    nxt_done = existing.get(f"{stages[1]}_done") or 0 if len(stages) > 1 else 0
+    if nxt_done > done + 1e-9:
+        raise HTTPException(status_code=400, detail=(
+            f"{line['labels'][stages[1]]} already has {_fmt_qty(nxt_done)} done, "
+            f"so picking can't go below that."))
+    who = actor(request)
+    for k, v in values.items():
+        set_pick_line(body.prod_order_no, k, v, who)
+    set_stage_progress(body.prod_order_no, first, done, who)
+    _stop_if_finished(body.prod_order_no, first, done, total)
+    write_audit(who, "picking.line", f"{body.prod_order_no} {body.item_key} -> {_fmt_qty(values[body.item_key])}")
+    return {"picked": done, "total_qty": total}
 
 
 class PickRelease(BaseModel):

@@ -2612,3 +2612,11 @@ body.is-gantt-open { overflow: hidden; }
 .schedule-card[data-locked="1"], .sub-card[data-locked="1"] { cursor: not-allowed; }
 .sc-wait { font-weight: 500; color: var(--text-muted); }
 .sub-card.is-awaiting-pick .sc-wait { display: block; font-size: 11px; }
+
+.pick-toggle { border: 0; background: none; padding: 0 2px; cursor: pointer; color: var(--text-muted); font-size: 13px; }
+.pick-lines-row > td { padding-top: 0; background: color-mix(in srgb, var(--text-muted) 6%, transparent); }
+.pick-lines { width: 100%; border-collapse: collapse; font-size: 12px; margin: 4px 0 8px; }
+.pick-lines th { text-align: left; font-weight: 500; color: var(--text-muted); padding: 4px 8px; }
+.pick-lines td { padding: 4px 8px; border-top: 1px solid color-mix(in srgb, var(--text-muted) 18%, transparent); }
+.pick-lines .pick-line-qty { width: 64px; }
+.pick-lines tr.is-line-picked td { color: var(--text-muted); }

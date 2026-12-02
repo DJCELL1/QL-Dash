@@ -186,6 +186,17 @@ CREATE TABLE IF NOT EXISTS stage_progress (
     updated_at TEXT NOT NULL
 );
 
+-- How much of each material line on a PRO has been picked, for a job with more
+-- than one line. The PRO's own first-step count is the sum of these.
+CREATE TABLE IF NOT EXISTS pick_lines (
+    prod_order_no TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    picked_qty REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT,
+    PRIMARY KEY (prod_order_no, item_key)
+);
+
 -- Who pressed Start on a job at a step, and when, until it's finished there or
 -- someone presses Stop. Open rows (ended_at NULL) are what's in production now;
 -- closed ones are how long the step really took.
@@ -736,6 +747,27 @@ def get_all_stage_progress() -> dict[str, dict]:
     with get_conn() as conn:
         cur = conn.execute("SELECT * FROM stage_progress")
         return {row["prod_order_no"]: dict(row) for row in cur.fetchall()}
+
+
+def get_pick_lines() -> dict[str, dict[str, float]]:
+    """PRO -> {item key: quantity picked}."""
+    out: dict[str, dict[str, float]] = {}
+    with get_conn() as conn:
+        for r in conn.execute("SELECT prod_order_no, item_key, picked_qty FROM pick_lines"):
+            out.setdefault(r["prod_order_no"], {})[r["item_key"]] = r["picked_qty"]
+    return out
+
+
+def set_pick_line(prod_order_no: str, item_key: str, picked_qty: float, by_user: str = "") -> None:
+    from datetime import datetime, timezone
+
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO pick_lines (prod_order_no, item_key, picked_qty, updated_at, updated_by) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(prod_order_no, item_key) DO UPDATE SET "
+            "picked_qty = excluded.picked_qty, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+            (prod_order_no, item_key, picked_qty, datetime.now(timezone.utc).isoformat(), by_user),
+        )
 
 
 def get_stage_progress(prod_order_no: str) -> sqlite3.Row | None:
