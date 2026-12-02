@@ -349,6 +349,9 @@ it is completed (a Complete button per job, tick several for
 `/api/work/set`). Admins also get **Release**, `POST /api/picking/release`,
 which sends a job that can't be picked back to Holding so it isn't stranded.
 
+The Picking tab lists each line soonest due date first (the Shipment Date, then the
+day it is planned on).
+
 A job with more than one material line (`g["lines"]`, one per item on the PRO,
 each with its own quantity from `_group_records()`) gets a ▸ on the Picking tab
 that opens each line with what's picked and what's outstanding. A line is set by

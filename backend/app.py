@@ -2232,7 +2232,7 @@ def api_picking():
     for line_id, line in LINES.items():
         first = _first_step(line_id)
         items = sorted(_waiting_on_pick(line_id).values(),
-                       key=lambda r: (r["scheduled_date"], r["due_date"] or "9999-99-99", r["prod_order_no"]))
+                       key=lambda r: ((r["due_date"] or "9999-99-99")[:10], r["scheduled_date"], r["prod_order_no"]))
         lines.append({"line": line_id, "label": line["label"], "step": first,
                       "step_label": line["labels"][first], "items": items})
     return {"lines": lines}
