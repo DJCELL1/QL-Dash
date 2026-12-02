@@ -22,6 +22,7 @@
         <button class="tab-btn is-active" data-view="joinery">Aluminium doors</button>
         <button class="tab-btn" data-view="subcontractors">Powdercoating</button>
         <button class="tab-btn" data-view="factory">Factory floor</button>
+        <button class="tab-btn" data-view="picking">Picking</button>
         <button class="tab-btn" data-view="scheduling">Door schedule</button>
         <button class="tab-btn" data-view="cavities">Cavities schedule</button>
         <button class="tab-btn" data-view="labels">Labels</button>
@@ -258,6 +259,21 @@
         </table>
         <div class="empty-state" id="factory-empty" hidden>No open jobs — everything on the floor is finished.</div>
       </div>
+    </section>
+
+    <section class="view" id="view-picking" hidden>
+      <div class="picking-bar">
+        <div>
+          <h2 class="picking-title">Picking</h2>
+          <p class="picking-sub">Jobs planned onto a day that are still waiting to be picked. A job stays greyed out on its schedule until it's completed here, then it carries on to its next step.</p>
+        </div>
+        <span class="factory-complete-wrap" id="picking-complete-wrap">
+          <span class="factory-reset-hint" id="picking-complete-hint"></span>
+          <button class="btn btn-primary" id="picking-complete" disabled>✓ Complete picking</button>
+        </span>
+      </div>
+      <div class="picking-error" id="picking-error" hidden></div>
+      <div id="picking-lines"></div>
     </section>
 
     <section class="view" id="view-labels" hidden>

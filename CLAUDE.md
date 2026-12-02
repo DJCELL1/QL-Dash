@@ -327,6 +327,37 @@ line's steps and marks its paused ones `paused, then cleared`; recorded times
 stay. A started job carries a green ▶ badge on its schedule card, and each
 board and the Factory floor tab has an "In production now" strip.
 
+## Picking: the first step, and the tab that completes it
+
+The first step on each line is its picking: `picking` on the doors, `pc_pick`
+(Picking material) on powdercoating, and `cav_prep` on the cavities, which have
+no separate picking step so Prep stands in for it (`_first_step()` reads it as
+`stages[0]`). A job **planned onto a real day** (a dated first-step entry, or a
+powdercoat `scheduled_date`) whose first step isn't fully done is *waiting on
+picking* (`_waiting_on_pick(line)`, served per line by `GET /api/picking`).
+Holding is not planned, and a posted job never waits.
+
+While it waits the job is fixed to its day. The server refuses
+(`_refuse_if_waiting_on_pick()`, `_refuse_pc_day_change()`) moving, splitting,
+joining or deleting its dated bookings, and changing a powdercoat job's day;
+`/api/work/set` and `/api/work/advance` refuse stepping past picking
+(`_require_picked()`), which is what stops the phone's "also marks Picking done"
+from skipping it on a planned job. A job nobody has planned is left to the floor
+as before. Picking itself can be ticked anywhere; the **Picking tab** is where
+it is completed (a Complete button per job, tick several for
+`/api/work/complete-many`, and a number box for a job picked in parts via
+`/api/work/set`). Admins also get **Release**, `POST /api/picking/release`,
+which sends a job that can't be picked back to Holding so it isn't stranded.
+
+On the boards the same rule is drawn client-side from each row's `<stage>_done`:
+`locked` cards (`data-locked="1"`) are `draggable="false"` with no
+split/remove/join buttons and a disabled tick, and `applyCardMove()` skips them.
+Only the card still to pick is greyed (`is-awaiting-pick`, "waiting on picking");
+on a part-picked door the picked doors sit in Machining as usual, but the booking
+stays put until it is all picked. Cavity Make is greyed too, since it can't start
+before Prep. A group header can still be dragged within its own cell to set the
+running order, but its locked cards don't travel to another day.
+
 ## Settings
 
 `/api/settings` serves everything the planner can change, and four POST routes

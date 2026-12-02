@@ -2585,3 +2585,30 @@ body.is-gantt-open { overflow: hidden; }
 .finder-item:hover, .finder-item:focus { border-color: var(--series-1); outline: none; }
 .finder-swatch { width: 34px; height: 34px; border-radius: 6px; border: 1px solid var(--border); flex-shrink: 0; }
 .finder-text { display: flex; flex-direction: column; }
+
+/* ---------- Picking tab, and jobs waiting on picking ---------- */
+
+.picking-bar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
+.picking-title { margin: 0 0 4px; }
+.picking-sub { margin: 0; max-width: 640px; font-size: 13px; color: var(--text-muted); }
+.picking-error { margin-bottom: 12px; padding: 8px 12px; border-radius: 6px; font-size: 13px; color: var(--status-critical); border: 1px solid var(--status-critical); }
+.picking-error[hidden] { display: none; }
+.picking-line { margin-bottom: 24px; }
+.picking-line-title { margin: 0 0 8px; font-size: 15px; display: flex; align-items: baseline; gap: 8px; }
+.picking-step { font-size: 12px; font-weight: 400; color: var(--text-muted); }
+.picking-line-count { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--text-muted); }
+.picking-empty { padding: 12px; font-size: 13px; color: var(--text-muted); }
+.picking-table th.col-pick, .picking-table td.col-pick { width: 30px; text-align: center; padding-left: 8px; padding-right: 4px; }
+.pick-qty { width: 64px; margin-right: 4px; }
+.pick-count { white-space: nowrap; }
+.pick-actions { display: flex; gap: 6px; white-space: nowrap; }
+
+/* Planned onto a day and waiting on picking: greyed, and it can't be dragged. */
+.schedule-card.is-awaiting-pick,
+.sub-card.is-awaiting-pick {
+  opacity: 0.55;
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--text-muted) 16%, transparent) 6px 8px);
+}
+.schedule-card[data-locked="1"], .sub-card[data-locked="1"] { cursor: not-allowed; }
+.sc-wait { font-weight: 500; color: var(--text-muted); }
+.sub-card.is-awaiting-pick .sc-wait { display: block; font-size: 11px; }

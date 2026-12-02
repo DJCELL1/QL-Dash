@@ -1488,6 +1488,7 @@ def api_schedule_move(request: Request, entry_id: int, body: ScheduleMove):
     existing = get_schedule_entry(entry_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Schedule entry not found")
+    _refuse_if_waiting_on_pick(existing)
 
     grouped = _grouped_for_stage(existing["stage"])
     if body.qty is not None:
@@ -1513,6 +1514,7 @@ def api_schedule_split(request: Request, entry_id: int, body: ScheduleSplit):
     existing = get_schedule_entry(entry_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Schedule entry not found")
+    _refuse_if_waiting_on_pick(existing)
     if body.qty >= existing["qty"]:
         raise HTTPException(status_code=400, detail="Split amount must be less than the chunk being split.")
 
@@ -1534,6 +1536,7 @@ def api_schedule_join(request: Request, entry_id: int):
     existing = get_schedule_entry(entry_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Schedule entry not found")
+    _refuse_if_waiting_on_pick(existing)
 
     merged = join_schedule_entries(entry_id)
     grouped = _grouped_for_stage(merged["stage"])
@@ -1565,6 +1568,9 @@ def api_schedule_unallocate(request: Request, body: ScheduleUnallocate):
 
 @app.delete("/api/schedule/{entry_id}")
 def api_schedule_delete(request: Request, entry_id: int):
+    entry = get_schedule_entry(entry_id)
+    if entry:
+        _refuse_if_waiting_on_pick(entry)
     ok = delete_schedule_entry(entry_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Schedule entry not found")
@@ -1791,6 +1797,11 @@ def api_sub_status(request: Request, update: SubStatusUpdate):
     if not fields:
         raise HTTPException(status_code=400, detail="Nothing to update")
 
+    # A job planned onto a day is waiting on its picking; its day is fixed
+    # until that's done on the Picking tab.
+    if "scheduled_date" in fields:
+        _refuse_pc_day_change(update.prod_order_no)
+
     result = set_sub_status(update.prod_order_no, update.work_centre_no, **fields)
     write_audit(actor(request), "sub.status",
                 f"{update.prod_order_no} @{update.work_centre_no}: {fields}")
@@ -1981,6 +1992,8 @@ def api_work_advance(request: Request, body: WorkAdvance):
     to_complete = stages[: idx + 1] if body.finish else stages[:idx]
 
     existing = dict(get_stage_progress(body.prod_order_no) or {})
+    if idx > 0:
+        _require_picked(body.prod_order_no, stages, line, existing, total)
     who = actor(request)
     for st in to_complete:
         if (existing.get(f"{st}_done") or 0) < total:
@@ -2021,6 +2034,8 @@ def api_work_set(request: Request, body: WorkSet):
     line, total, stages, idx = _line_job(body.prod_order_no, body.stage)
     done = min(body.done, total)
     existing = dict(get_stage_progress(body.prod_order_no) or {})
+    if idx > 0:
+        _require_picked(body.prod_order_no, stages, line, existing, done)
     if idx + 1 < len(stages):
         nxt = stages[idx + 1]
         nxt_done = existing.get(f"{nxt}_done") or 0
@@ -2108,6 +2123,130 @@ def api_work_stop(request: Request, body: WorkIn):
         n = end_work(body.prod_order_no, body.stage, "stopped")
     write_audit(actor(request), "work.stop", f"{body.prod_order_no} {body.stage} ({n})")
     return {"stopped": n}
+
+
+# ---------- Picking ----------
+#
+# The first step on every line is picking: Picking on the doors, Picking
+# material on powdercoating, and Prep on the cavities, which have no separate
+# picking step. A job someone has planned onto a day is waiting on it until it's
+# been completed, and until then it is fixed to its day and can't be taken past
+# it. The Picking tab lists what's waiting; completing it there frees the job.
+
+
+def _first_step(line_id: str) -> str:
+    return LINES[line_id]["stages"][0]
+
+
+def _planned_days(line_id: str) -> dict[str, str]:
+    """PRO -> the earliest real day its first step is planned onto."""
+    first = _first_step(line_id)
+    days: dict[str, str] = {}
+    if line_id == "powdercoat":
+        for (pro, _wc), s in get_all_sub_status().items():
+            d = (s.get("scheduled_date") or "")[:10]
+            if d and d != HOLDING_DATE and (pro not in days or d < days[pro]):
+                days[pro] = d
+        return days
+    for e in get_all_schedule_entries():
+        if e["stage"] != first or e["scheduled_date"] == HOLDING_DATE:
+            continue
+        d = e["scheduled_date"]
+        if e["prod_order_no"] not in days or d < days[e["prod_order_no"]]:
+            days[e["prod_order_no"]] = d
+    return days
+
+
+def _waiting_on_pick(line_id: str) -> dict[str, dict]:
+    """The jobs on this line that are planned onto a day and not yet picked."""
+    first = _first_step(line_id)
+    _, grouped = _pro_totals(LINES[line_id]["dataset"])
+    progress = get_all_stage_progress()
+    out: dict[str, dict] = {}
+    for pro, day in _planned_days(line_id).items():
+        g = grouped.get(pro)
+        if not g or g.get("posted") or not g["total_qty"]:
+            continue
+        total = g["total_qty"]
+        picked = min((progress.get(pro) or {}).get(f"{first}_done", 0) or 0, total)
+        if picked >= total - 1e-9:
+            continue
+        out[pro] = {
+            "line": line_id,
+            "prod_order_no": pro,
+            "sales_order_no": g["sales_order_no"],
+            "source_name": g["source_name"],
+            "item_summary": g["items"][0] if len(g["items"]) == 1 else f"{len(g['items'])} items",
+            "due_date": min(g["due_dates"]) if g["due_dates"] else None,
+            "scheduled_date": day,
+            "total_qty": total,
+            "picked": picked,
+            "shortage": bool(g.get("shortage")),
+        }
+    return out
+
+
+@app.get("/api/picking")
+def api_picking():
+    """Everything planned onto a day that's still waiting on its picking."""
+    lines = []
+    for line_id, line in LINES.items():
+        first = _first_step(line_id)
+        items = sorted(_waiting_on_pick(line_id).values(),
+                       key=lambda r: (r["scheduled_date"], r["due_date"] or "9999-99-99", r["prod_order_no"]))
+        lines.append({"line": line_id, "label": line["label"], "step": first,
+                      "step_label": line["labels"][first], "items": items})
+    return {"lines": lines}
+
+
+def _wait_message(pro: str, line_id: str, what: str) -> str:
+    step = LINES[line_id]["labels"][_first_step(line_id)]
+    return f"{pro} is waiting on {step}. Complete it on the Picking tab before {what}."
+
+
+def _refuse_if_waiting_on_pick(entry: dict) -> None:
+    """A booking that's planned onto a day and waiting on its picking stays put."""
+    if entry["scheduled_date"] == HOLDING_DATE:
+        return
+    line_id = _stage_line(entry["stage"])
+    if line_id in ("doors", "cavities") and entry["prod_order_no"] in _waiting_on_pick(line_id):
+        raise HTTPException(status_code=400, detail=_wait_message(entry["prod_order_no"], line_id, "changing its day"))
+
+
+def _refuse_pc_day_change(pro: str) -> None:
+    if pro in _waiting_on_pick("powdercoat"):
+        raise HTTPException(status_code=400, detail=_wait_message(pro, "powdercoat", "changing its day"))
+
+
+def _require_picked(pro: str, stages: list[str], line: dict, existing: dict, up_to: float) -> None:
+    """Stepping past picking on a planned job needs the picking done. A job
+    nobody has planned onto a day is left to the floor, as before."""
+    line_id = next((k for k, v in LINES.items() if v is line), None)
+    picked = existing.get(f"{stages[0]}_done") or 0
+    if line_id and up_to > picked and pro in _waiting_on_pick(line_id):
+        raise HTTPException(status_code=400, detail=_wait_message(pro, line_id, "going further"))
+
+
+class PickRelease(BaseModel):
+    prod_order_no: str
+    line: str
+
+
+@app.post("/api/picking/release")
+def api_picking_release(request: Request, body: PickRelease):
+    """Take a job that's waiting on picking off its day, back to Holding, for
+    when it can't be picked and has to be planned again. Admin only."""
+    require_admin(request, "Taking a job off its day")
+    if body.line not in LINES or body.prod_order_no not in _waiting_on_pick(body.line):
+        raise HTTPException(status_code=404, detail=f"{body.prod_order_no} isn't waiting on picking.")
+    if body.line == "powdercoat":
+        for (pro, wc) in sub_jobs_on_a_day():
+            if pro == body.prod_order_no:
+                set_sub_status(pro, wc, scheduled_date=None)
+    else:
+        unallocate_pros([body.prod_order_no])
+    write_audit(actor(request), "picking.release", body.prod_order_no)
+    return {"released": body.prod_order_no}
 
 
 @app.get("/floor")

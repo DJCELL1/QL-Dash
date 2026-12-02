@@ -3,6 +3,8 @@
 
   const state = {
     view: "joinery",
+    picking: null,          // /api/picking: jobs planned onto a day, waiting on picking
+    pickSelected: new Set(), // "line|PRO" ticked on the Picking tab
     // Hosted there's no Downloads folder, so "no data" messages have to point at
     // the Upload button instead. Assumed true until /api/status says otherwise.
     hasWatchFolder: true,
@@ -395,6 +397,7 @@
       loadCavities(),
       loadPowdercoat(),
       loadWork(),
+      loadPicking(),
       loadSettings(),
       loadStatus(),
       loadWhoAmI(),
@@ -1875,6 +1878,14 @@
     return { total, passed };
   }
 
+  // Planned onto a day and the material not all picked: the job is fixed to
+  // its day until the Picking tab completes it.
+  function pcsWaitingOnPick(j) {
+    if (j.posted || !(j.scheduled_date || "").slice(0, 10)) return false;
+    const { total, passed } = pcsPassed(j);
+    return total > 0 && passed[0] < total - 0.001;
+  }
+
   const pcsFinished = (j) => {
     const { total, passed } = pcsPassed(j);
     return total > 0 && passed[passed.length - 1] >= total;
@@ -1946,7 +1957,9 @@
     // the text flips light or dark to stay readable on it.
     const hex = j.colour && j.colour.hex;
     const paint = hex ? ` style="background:${hex};color:${inkOn(hex)}"` : "";
-    return `<div class="sub-card pc-card${hex ? " is-coloured" : ""}${done ? " is-pc-done" : ""}${behind ? " is-card-behind" : ""}"${paint} draggable="true" data-pro="${j.prod_order_no}" data-wc="${j.work_centre_no}">
+    const locked = pcsWaitingOnPick(j);
+    const greyed = locked && j.pcStage === PC_STAGES[0];
+    return `<div class="sub-card pc-card${hex ? " is-coloured" : ""}${done ? " is-pc-done" : ""}${behind ? " is-card-behind" : ""}${greyed ? " is-awaiting-pick" : ""}"${paint} draggable="${locked ? "false" : "true"}" data-pro="${j.prod_order_no}" data-wc="${j.work_centre_no}">
       <div class="pc-card-client" title="${escapeAttr(j.source_name || "")}">${escapeAttr(shortClient(j.source_name))}</div>
       <div class="pc-card-so">${soLabel(j.sales_order_no)}</div>
       <div class="sub-card-top">
@@ -1961,6 +1974,7 @@
       <div class="sub-card-muted">${j.item_description || ""}</div>
       <div class="sub-card-muted">${due}${eta}${done ? ' · <span class="sc-done">✓ finished</span>' : j.pieceDone ? ` · ${fmtNum(j.pieceDone)} finished` : ""}</div>
       ${showStatus ? `<span class="pc-status pc-status-${stage}">At ${escapeAttr(stageLabel(stage))}</span>` : ""}
+      ${greyed ? '<span class="sc-wait">Waiting on picking</span>' : ""}
       ${behind ? `<span class="sc-behind">Behind — ${fmtDayDate(parseDateKey(j.scheduled_date.slice(0, 10)))}</span>` : ""}
       ${workBadgeHTML(j.prod_order_no, stage)}
     </div>`;
@@ -2003,7 +2017,7 @@
       .map(({ key, jobs: list }) => {
         const groupKey = `pcs:${zoneKey}|${key}`;
         const open = state.expanded.has(groupKey);
-        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no }));
+        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no, locked: pcsWaitingOnPick(j) }));
         const first = list[0];
         return `<div class="schedule-group pc-group">
           <div class="schedule-group-head pc-group-head" draggable="true" data-group-key="${escapeAttr(groupKey)}"
@@ -2044,7 +2058,7 @@
       .map(({ so, list }, position) => {
         const groupKey = `pcs:${zoneKey}|so:${so}`;
         const open = state.expanded.has(groupKey);
-        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no }));
+        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no, locked: pcsWaitingOnPick(j) }));
         const customer = list.find((j) => j.source_name) || {};
         // one swatch per colour in the order, so a mixed order reads as one
         const colours = [];
@@ -2426,11 +2440,17 @@
         } catch (err) {
           return;
         }
-        const jobs = (d && d.jobs) || [];
-        if (!jobs.length) return;
+        const allJobs = (d && d.jobs) || [];
+        if (!allJobs.length) return;
         // Dropped back into the step it came from: a new priority, not a move.
         if (d.from && zone.dataset.stage && d.from.date === zone.dataset.date && d.from.stage === zone.dataset.stage) {
           await reorderPcsStep(zone, d.from.so, e.clientY);
+          return;
+        }
+        // A job waiting on picking is fixed to its day.
+        const jobs = allJobs.filter((x) => !x.locked);
+        if (!jobs.length) {
+          notifyError(null, WAITING_ON_PICK_MSG);
           return;
         }
         // Holding keeps where a job is up to; a day sets both the day and that.
@@ -3601,6 +3621,10 @@
         return x.scheduled_date.localeCompare(y.scheduled_date) || x.id - y.id;
       });
       const chunks = entries.map((e) => ({ dKey: e.scheduled_date, qty: e.qty, entry: e }));
+      // Planned onto a day and not all picked: the job is fixed to its day, and
+      // its doors still to pick sit greyed until the Picking tab completes them.
+      const waitingPick = !row.posted && (row[`${first}_done`] || 0) < total - 0.001 &&
+        entries.some((e) => e.scheduled_date !== HOLDING_DATE);
       const bookedQty = entries.reduce((s, e) => s + e.qty, 0);
       if (total - bookedQty > 0.001) chunks.push({ dKey: HOLDING_DATE, qty: total - bookedQty, entry: null });
 
@@ -3633,6 +3657,7 @@
           entryId: chunk.entry ? chunk.entry.id : null,
           confirmed: !!chunk.entry,
           chunkQty: chunk.qty,
+          locked: waitingPick && chunk.dKey !== HOLDING_DATE,
         });
         stages.forEach((st, i) => {
           const lo = passed[i];
@@ -3646,6 +3671,7 @@
             qty,
             pieceDone: finished,
             stageComplete: finished >= qty - 0.001,
+            greyed: cardBase.locked && i === 0,
           }));
         });
 
@@ -3710,29 +3736,31 @@
     // someone drags it on.
     const behind = !done && !card.posted && card.dKey && card.dKey !== HOLDING_DATE && card.dKey < dateKey(new Date());
     const stateCls = done ? "is-stage-done" : shortage ? "is-card-shortage" : overdue ? "is-card-overdue" : "";
-    const cls = `schedule-card ${card.confirmed ? "" : "is-suggested"} ${stateCls} ${behind ? "is-card-behind" : ""} ${picked ? "is-selected" : ""}`;
+    const cls = `schedule-card ${card.confirmed ? "" : "is-suggested"} ${stateCls} ${behind ? "is-card-behind" : ""} ${picked ? "is-selected" : ""} ${card.greyed ? "is-awaiting-pick" : ""}`;
     const dueText = card.due ? fmtDate(card.due) : "";
     // Join only shows on a job that's in more than one piece — on an unsplit
     // card it would do nothing, and three buttons on a card this size is a lot.
     const joinBtn = card.chunks > 1
       ? `<button class="sc-btn" type="button" data-action="join" data-chunks="${card.chunks}" title="Join all ${card.chunks} pieces of this PRO back into one">🔗</button>`
       : "";
-    const actions = card.confirmed
+    const actions = card.confirmed && !card.locked
       ? `<span class="sc-actions">
           ${joinBtn}
           <button class="sc-btn" type="button" data-action="split" title="Split this chunk">✂</button>
           <button class="sc-btn" type="button" data-action="remove" title="Unschedule">×</button>
         </span>`
       : "";
-    const progressText = done
+    const progressText = card.greyed
+      ? ` · <span class="sc-wait">waiting on picking</span>`
+      : done
       ? ` · <span class="sc-done">✓ finished</span>`
       : p.done > 0
         ? ` · ${fmtNum(p.done)}/${fmtNum(p.total)} finished`
         : ` · ${PIECE_VERBS[card.stage] || stageLabel(card.stage).toLowerCase()}`;
     const behindText = behind ? `<span class="sc-behind">Behind — ${fmtDayDate(parseDateKey(card.dKey))}</span>` : "";
-    return `<div class="${cls}"${progressFillStyle(p.pct)} draggable="true" data-card-key="${escapeAttr(cardKey)}" data-pro="${card.pro}" data-stage="${card.stage}" data-book-stage="${card.bookStage || card.stage}" data-day="${card.dKey || ""}" data-qty="${card.qty}" data-chunk-qty="${card.chunkQty ?? card.qty}" data-entry-id="${card.entryId ?? ""}" data-confirmed="${card.confirmed}" data-progress="${Math.round(p.pct * 100)}" title="${stageLabel(card.stage)} — ${fmtNum(card.qty)} door${card.qty === 1 ? "" : "s"} here${p.done ? `, ${fmtNum(p.done)} finished` : ""} — ${card.item || ""}">
+    return `<div class="${cls}"${progressFillStyle(p.pct)} draggable="${card.locked ? "false" : "true"}" data-locked="${card.locked ? 1 : 0}" data-card-key="${escapeAttr(cardKey)}" data-pro="${card.pro}" data-stage="${card.stage}" data-book-stage="${card.bookStage || card.stage}" data-day="${card.dKey || ""}" data-qty="${card.qty}" data-chunk-qty="${card.chunkQty ?? card.qty}" data-entry-id="${card.entryId ?? ""}" data-confirmed="${card.confirmed}" data-progress="${Math.round(p.pct * 100)}" title="${stageLabel(card.stage)} — ${fmtNum(card.qty)} door${card.qty === 1 ? "" : "s"} here${p.done ? `, ${fmtNum(p.done)} finished` : ""} — ${card.item || ""}">
       ${actions}
-      <input type="checkbox" class="schedule-card-pick" data-card-key="${escapeAttr(cardKey)}" ${picked ? "checked" : ""} title="Select this PRO to move with others">
+      <input type="checkbox" class="schedule-card-pick" data-card-key="${escapeAttr(cardKey)}" ${picked ? "checked" : ""} ${card.locked ? "disabled" : ""} title="${card.locked ? "Waiting on picking, so it can't be moved yet" : "Select this PRO to move with others"}">
       <span class="stage-dot" title="${stageLabel(card.stage)}">${STAGE_TAG_LETTER[card.stage] || ""}</span>
       <span class="sc-pro">${card.pro}</span>
       <span class="sc-so">${card.so || ""}</span>
@@ -3822,6 +3850,7 @@
       chunkQty: c.chunkQty,
       entryId: c.entryId,
       confirmed: c.confirmed,
+      locked: !!c.locked,
     }));
     const isSelected = state.selectedGroups.has(groupKey);
 
@@ -4216,7 +4245,10 @@
   // it splits that part off onto the new day. `taken` counts what earlier
   // cards in the same drag already took off each booking, so two pieces of one
   // booking dragged together don't each try to split the whole of it.
+  const WAITING_ON_PICK_MSG = "That job is waiting on picking. Complete it on the Picking tab and it can be moved.";
+
   async function applyCardMove(cardData, targetDate, taken) {
+    if (cardData.locked) return; // waiting on picking: fixed to its day until it's picked
     if (cardData.day && cardData.day === targetDate) return; // same day, nothing to move
     const stage = cardData.bookStage || cardData.stage;
     if (!cardData.confirmed || !cardData.entryId) {
@@ -4351,6 +4383,7 @@
       chunkQty: Number(card.dataset.chunkQty || card.dataset.qty),
       entryId: card.dataset.entryId || null,
       confirmed: card.dataset.confirmed === "true",
+      locked: card.dataset.locked === "1",
     };
     return type ? Object.assign({ type }, data) : data;
   }
@@ -4447,13 +4480,17 @@
         const targetDate = zone.dataset.date;
 
         const moving = data.type === "group"
-          ? (data.cards || []).filter((c) => allowedStages.includes(c.stage))
+          ? (data.cards || []).filter((c) => allowedStages.includes(c.stage) && !c.locked)
           : [data];
+        if (data.type === "group" && !moving.length && (data.cards || []).some((c) => c.locked)) {
+          notifyError(null, WAITING_ON_PICK_MSG);
+          return;
+        }
         if (!confirmLeavingLockedDay(moving, targetDate)) return;
 
         try {
           if (data.type === "group") {
-            const cards = (data.cards || []).filter((c) => allowedStages.includes(c.stage));
+            const cards = (data.cards || []).filter((c) => allowedStages.includes(c.stage) && !c.locked);
             // move sequentially, not concurrently — two concurrent creates for the
             // same PRO+stage can each read "0 already scheduled" before the other's
             // write lands, letting both succeed and double-book the job
@@ -5980,6 +6017,7 @@
     else if (state.view === "subcontractors") renderSubcontractors();
     else if (state.view === "factory") renderFactory();
     else if (state.view === "cavities") renderCavities();
+    else if (state.view === "picking") renderPicking();
     else if (state.view === "labels") renderLabels();
     else if (state.view === "settings") renderSettings();
     else if (state.view === "efficiency") renderEfficiency();
@@ -6883,6 +6921,152 @@
     });
   }
 
+  // ---------- Picking tab ----------
+  //
+  // The first step on every line (Picking on the doors, Picking material on
+  // powdercoating, Prep on the cavities) for every job that's been planned onto
+  // a day. Completing it here is what lets the job carry on and be moved.
+
+  async function loadPicking() {
+    try {
+      state.picking = (await fetchJSON("/api/picking")).lines || [];
+    } catch (e) {
+      state.picking = state.picking || [];
+    }
+  }
+
+  async function afterPicking() {
+    await refreshAll();
+  }
+
+  function pickingError(msg) {
+    const el = $("#picking-error");
+    el.hidden = !msg;
+    el.textContent = msg || "";
+  }
+
+  function renderPicking() {
+    const lines = state.picking || [];
+    // keep only ticks for jobs that are still waiting
+    const live = new Set(lines.flatMap((l) => l.items.map((i) => `${l.line}|${i.prod_order_no}`)));
+    for (const k of [...state.pickSelected]) if (!live.has(k)) state.pickSelected.delete(k);
+
+    const today = dateKey(new Date());
+    const body = $("#picking-lines");
+    body.innerHTML = lines.map((l) => {
+      const rows = l.items.map((i) => {
+        const key = `${l.line}|${i.prod_order_no}`;
+        const behind = i.scheduled_date < today;
+        return `<tr data-key="${escapeAttr(key)}" data-line="${l.line}" data-pro="${escapeAttr(i.prod_order_no)}" data-step="${l.step}" data-total="${i.total_qty}">
+          <td class="col-pick"><input type="checkbox" class="pick-sel" ${state.pickSelected.has(key) ? "checked" : ""} aria-label="Select ${escapeAttr(i.prod_order_no)}"></td>
+          <td class="${behind ? "text-critical" : ""}">${fmtDayDate(parseDateKey(i.scheduled_date))}${behind ? " (behind)" : ""}</td>
+          <td class="cell-primary">${escapeAttr(i.prod_order_no)}</td>
+          <td>${escapeAttr(soLabel(i.sales_order_no))}</td>
+          <td title="${escapeAttr(i.source_name || "")}">${escapeAttr(shortClient(i.source_name))}</td>
+          <td>${escapeAttr(i.item_summary || "")}${i.shortage ? ' <span class="text-critical" title="Material shortage on this job">short</span>' : ""}</td>
+          <td>${i.due_date ? fmtDate(i.due_date) : "—"}</td>
+          <td class="pick-count"><input type="number" class="pick-qty" min="0" max="${i.total_qty}" step="any" value="${i.picked}" aria-label="Picked so far"> of ${fmtNum(i.total_qty)}</td>
+          <td class="pick-actions">
+            <button class="btn btn-primary pick-done" type="button">Complete</button>
+            ${state.isAdmin ? '<button class="btn pick-release" type="button" title="Take it off its day, back to Holding">Release</button>' : ""}
+          </td>
+        </tr>`;
+      }).join("");
+      return `<div class="picking-line">
+        <h3 class="picking-line-title">${escapeAttr(l.label)} <span class="picking-step">${escapeAttr(l.step_label)}</span>
+          <span class="picking-line-count">${l.items.length ? `${l.items.length} waiting` : ""}</span></h3>
+        ${l.items.length
+          ? `<div class="table-wrap"><table class="data-table picking-table"><thead><tr>
+              <th class="col-pick"><input type="checkbox" class="pick-all" aria-label="Select all"></th>
+              <th>Day</th><th>PRO</th><th>SO</th><th>Client</th><th>Item</th><th>Due</th><th>Picked</th><th></th>
+            </tr></thead><tbody>${rows}</tbody></table></div>`
+          : '<div class="picking-empty">Nothing waiting.</div>'}
+      </div>`;
+    }).join("") || '<div class="picking-empty">Nothing waiting.</div>';
+
+    const n = state.pickSelected.size;
+    $("#picking-complete").disabled = n === 0;
+    $("#picking-complete-hint").textContent = n ? `${n} ticked` : "Tick jobs to complete several at once";
+    wirePicking();
+  }
+
+  function wirePicking() {
+    const stageOf = (tr) => tr.dataset.step;
+    const finish = async (items) => {
+      pickingError("");
+      try {
+        const r = await postJSON("/api/work/complete-many", { items });
+        const skipped = (r && r.skipped) || [];
+        if (skipped.length) pickingError(skipped.map((s) => `${s.prod_order_no}: ${s.reason}`).join(" "));
+        state.pickSelected.clear();
+        await afterPicking();
+      } catch (err) {
+        if (!err.needsSignIn) pickingError(err.message || "Couldn't complete that.");
+      }
+    };
+
+    $$("#picking-lines .pick-sel").forEach((box) => {
+      box.addEventListener("change", () => {
+        const key = box.closest("tr").dataset.key;
+        if (box.checked) state.pickSelected.add(key);
+        else state.pickSelected.delete(key);
+        renderPicking();
+      });
+    });
+    $$("#picking-lines .pick-all").forEach((box) => {
+      box.addEventListener("change", () => {
+        box.closest("table").querySelectorAll("tbody tr").forEach((tr) => {
+          if (box.checked) state.pickSelected.add(tr.dataset.key);
+          else state.pickSelected.delete(tr.dataset.key);
+        });
+        renderPicking();
+      });
+    });
+    $$("#picking-lines .pick-done").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tr = btn.closest("tr");
+        finish([{ prod_order_no: tr.dataset.pro, stage: stageOf(tr) }]);
+      });
+    });
+    // typing how many are picked so far is for a job picked in parts
+    $$("#picking-lines .pick-qty").forEach((inp) => {
+      inp.addEventListener("change", async () => {
+        const tr = inp.closest("tr");
+        const total = Number(tr.dataset.total);
+        const done = Math.max(0, Math.min(total, Number(inp.value) || 0));
+        pickingError("");
+        try {
+          await postJSON("/api/work/set", { prod_order_no: tr.dataset.pro, stage: stageOf(tr), done });
+          await afterPicking();
+        } catch (err) {
+          if (!err.needsSignIn) pickingError(err.message || "Couldn't save that.");
+          await loadPicking();
+          renderPicking();
+        }
+      });
+    });
+    $$("#picking-lines .pick-release").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const tr = btn.closest("tr");
+        if (!confirm(`Take ${tr.dataset.pro} off its day and back to Holding? It will need planning again.`)) return;
+        pickingError("");
+        try {
+          await postJSON("/api/picking/release", { prod_order_no: tr.dataset.pro, line: tr.dataset.line });
+          await afterPicking();
+        } catch (err) {
+          if (!err.needsSignIn) pickingError(err.message || "Couldn't release that.");
+        }
+      });
+    });
+    $("#picking-complete").onclick = () => {
+      const items = [...state.pickSelected].map((k) => {
+        const tr = document.querySelector(`#picking-lines tr[data-key="${CSS.escape(k)}"]`);
+        return tr ? { prod_order_no: tr.dataset.pro, stage: stageOf(tr) } : null;
+      }).filter(Boolean);
+      if (items.length) finish(items);
+    };
+  }
+
   // ---------- tabs ----------
 
   function wireTabs() {
@@ -6895,10 +7079,13 @@
         $("#view-factory").hidden = state.view !== "factory";
         $("#view-scheduling").hidden = state.view !== "scheduling";
         $("#view-cavities").hidden = state.view !== "cavities";
+        $("#view-picking").hidden = state.view !== "picking";
         $("#view-labels").hidden = state.view !== "labels";
         $("#view-settings").hidden = state.view !== "settings";
         $("#view-efficiency").hidden = state.view !== "efficiency";
         render();
+        // Opening Picking shows what's waiting right now, not a minute ago.
+        if (state.view === "picking") loadPicking().then(() => state.view === "picking" && renderPicking());
       });
     });
   }
@@ -7143,7 +7330,7 @@
       if (card.posted && dKey === HOLDING_DATE) return;
       const key = dKey + "|" + stage;
       if (!map.has(key)) map.set(key, []);
-      map.get(key).push(Object.assign({ dKey }, card));
+      map.get(key).push(Object.assign({ dKey }, card, { locked: !!card.waitingPick && dKey !== HOLDING_DATE }));
     };
 
     const byProStage = new Map();
@@ -7156,6 +7343,10 @@
     for (const row of rows) {
       const pro = row.prod_order_no;
       let prevDateKey = null;
+      // Prep is the cavities' picking. Planned onto a day and not all prepped:
+      // the job is fixed to its day until the Picking tab completes it.
+      const waitingPick = !row.posted && (row[CAV_STAGES[0] + "_done"] || 0) < (row.total_qty || 0) - 0.001 &&
+        (byProStage.get(pro + "|" + CAV_STAGES[0]) || []).some((e) => e.scheduled_date !== HOLDING_DATE);
 
       for (const stage of CAV_STAGES) {
         const total = row.total_qty || 0;
@@ -7185,6 +7376,7 @@
           stageDone: done,
           stageTotal: total,
           stageComplete,
+          waitingPick,
         };
 
         // A card's fill is how far that whole step is through, as before.
@@ -7222,21 +7414,24 @@
     const done = !!c.stageComplete;
     const behind = !done && !c.posted && c.dKey && c.dKey !== HOLDING_DATE && c.dKey < dateKey(new Date());
     const cls = "schedule-card " + (c.confirmed ? "" : "is-suggested") + (done ? " is-stage-done" : "") +
-      (behind ? " is-card-behind" : "");
-    const actions = c.confirmed
+      (behind ? " is-card-behind" : "") + (c.locked ? " is-awaiting-pick" : "");
+    const actions = c.confirmed && !c.locked
       ? '<span class="sc-actions">' +
         '<button class="sc-btn" type="button" data-cav-action="split" title="Split this chunk">✂</button>' +
         '<button class="sc-btn" type="button" data-cav-action="remove" title="Unschedule">×</button>' +
         "</span>"
       : "";
     const label = CAV_LABELS[c.stage].toLowerCase();
-    const progressText = done
+    const progressText = c.locked
+      ? ' · <span class="sc-wait">waiting on ' + (c.stage === CAV_STAGES[0] ? "picking" : "Prep") + "</span>"
+      : done
       ? ' · <span class="sc-done">✓ ' + label + " done</span>"
       : c.stageTotal > 0
         ? " · " + fmtNum(c.stageDone) + "/" + fmtNum(c.stageTotal) + " " + label
         : "";
     return '<div class="' + cls + '"' + progressFillStyle(pct) +
-      ' draggable="true" data-cav="1" data-pro="' + c.pro + '" data-stage="' + c.stage +
+      ' draggable="' + (c.locked ? "false" : "true") + '" data-locked="' + (c.locked ? 1 : 0) +
+      '" data-cav="1" data-pro="' + c.pro + '" data-stage="' + c.stage +
       '" data-book-stage="' + (c.bookStage || c.stage) + '" data-day="' + (c.dKey || "") +
       '" data-qty="' + c.qty + '" data-chunk-qty="' + (c.chunkQty == null ? c.qty : c.chunkQty) +
       '" data-entry-id="' + (c.entryId == null ? "" : c.entryId) +
@@ -7281,7 +7476,7 @@
         const pct = list.reduce((s, c) => s + pieceProgress(c).pct, 0) / list.length;
         const payload = list.map((c) => ({
           pro: c.pro, stage: c.stage, bookStage: c.bookStage, day: c.dKey,
-          qty: c.qty, chunkQty: c.chunkQty, entryId: c.entryId, confirmed: c.confirmed,
+          qty: c.qty, chunkQty: c.chunkQty, entryId: c.entryId, confirmed: c.confirmed, locked: !!c.locked,
         }));
         const { badge, posted } = orderBadge(list, so);
 
@@ -7423,7 +7618,12 @@
         if (!data) return;
         const target = zone.dataset.date;
         const allowed = (zone.dataset.stages || "").split(",");
-        const cards = data.type === "group" ? data.cards : [data];
+        let cards = data.type === "group" ? data.cards : [data];
+        if (cards.length && cards.every((c) => c.locked)) {
+          notifyError(null, WAITING_ON_PICK_MSG);
+          return;
+        }
+        cards = cards.filter((c) => !c.locked);
         try {
           // one at a time: two concurrent creates for the same PRO and stage can
           // each read "nothing scheduled yet" and double-book it
