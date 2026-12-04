@@ -2609,7 +2609,6 @@ body.is-gantt-open { overflow: hidden; }
   opacity: 0.55;
   background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--text-muted) 16%, transparent) 6px 8px);
 }
-.schedule-card[data-locked="1"], .sub-card[data-locked="1"] { cursor: not-allowed; }
 .sc-wait { font-weight: 500; color: var(--text-muted); }
 .sub-card.is-awaiting-pick .sc-wait { display: block; font-size: 11px; }
 

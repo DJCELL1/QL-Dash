@@ -337,17 +337,16 @@ powdercoat `scheduled_date`) whose first step isn't fully done is *waiting on
 picking* (`_waiting_on_pick(line)`, served per line by `GET /api/picking`).
 Holding is not planned, and a posted job never waits.
 
-While it waits the job is fixed to its day. The server refuses
-(`_refuse_if_waiting_on_pick()`, `_refuse_pc_day_change()`) moving, splitting,
-joining or deleting its dated bookings, and changing a powdercoat job's day;
-`/api/work/set` and `/api/work/advance` refuse stepping past picking
-(`_require_picked()`), which is what stops the phone's "also marks Picking done"
-from skipping it on a planned job. A job nobody has planned is left to the floor
-as before. Picking itself can be ticked anywhere; the **Picking tab** is where
-it is completed (a Complete button per job, tick several for
-`/api/work/complete-many`, and a number box for a job picked in parts via
-`/api/work/set`). Admins also get **Release**, `POST /api/picking/release`,
-which sends a job that can't be picked back to Holding so it isn't stranded.
+Picking follows the schedule, not the other way round, so a job waiting on
+picking can be moved, split, joined or put back in Holding whenever; moving it
+to Holding takes it off the Picking tab, and a new day just changes its Day
+there. What waiting does stop is stepping past picking: `/api/work/set` and
+`/api/work/advance` refuse it (`_require_picked()`), which is what keeps the
+phone's "also marks Picking done" from skipping it on a planned job. A job
+nobody has planned is left to the floor as before. Picking itself can be ticked
+anywhere; the **Picking tab** is where it is completed (a Complete button per
+job, tick several for `/api/work/complete-many`, and a number box for a job
+picked in parts via `/api/work/set`).
 
 The Picking tab lists each line soonest due date first (the Shipment Date, then the
 day it is planned on).
@@ -361,14 +360,10 @@ The PRO's count stays the truth (`_pick_line_state()`): all or none picked
 shows every line that way, and a count moved some other way, such as a floor
 tick, is spread over the lines in order. A single-line job has no lines to show.
 
-On the boards the same rule is drawn client-side from each row's `<stage>_done`:
-`locked` cards (`data-locked="1"`) are `draggable="false"` with no
-split/remove/join buttons and a disabled tick, and `applyCardMove()` skips them.
-Only the card still to pick is greyed (`is-awaiting-pick`, "waiting on picking");
-on a part-picked door the picked doors sit in Machining as usual, but the booking
-stays put until it is all picked. Cavity Make is greyed too, since it can't start
-before Prep. A group header can still be dragged within its own cell to set the
-running order, but its locked cards don't travel to another day.
+On the boards the card still to pick is greyed (`is-awaiting-pick`, "waiting on
+picking"), drawn client-side from each row's `<stage>_done`; it can still be
+dragged. On a part-picked door the picked doors sit in Machining as usual. Cavity
+Make is greyed too, since it can't start before Prep.
 
 ## Settings
 

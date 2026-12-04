@@ -1958,9 +1958,8 @@
     // the text flips light or dark to stay readable on it.
     const hex = j.colour && j.colour.hex;
     const paint = hex ? ` style="background:${hex};color:${inkOn(hex)}"` : "";
-    const locked = pcsWaitingOnPick(j);
-    const greyed = locked && j.pcStage === PC_STAGES[0];
-    return `<div class="sub-card pc-card${hex ? " is-coloured" : ""}${done ? " is-pc-done" : ""}${behind ? " is-card-behind" : ""}${greyed ? " is-awaiting-pick" : ""}"${paint} draggable="${locked ? "false" : "true"}" data-pro="${j.prod_order_no}" data-wc="${j.work_centre_no}">
+    const greyed = pcsWaitingOnPick(j) && j.pcStage === PC_STAGES[0];
+    return `<div class="sub-card pc-card${hex ? " is-coloured" : ""}${done ? " is-pc-done" : ""}${behind ? " is-card-behind" : ""}${greyed ? " is-awaiting-pick" : ""}"${paint} draggable="true" data-pro="${j.prod_order_no}" data-wc="${j.work_centre_no}">
       <div class="pc-card-client" title="${escapeAttr(j.source_name || "")}">${escapeAttr(shortClient(j.source_name))}</div>
       <div class="pc-card-so">${soLabel(j.sales_order_no)}</div>
       <div class="sub-card-top">
@@ -2018,7 +2017,7 @@
       .map(({ key, jobs: list }) => {
         const groupKey = `pcs:${zoneKey}|${key}`;
         const open = state.expanded.has(groupKey);
-        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no, locked: pcsWaitingOnPick(j) }));
+        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no }));
         const first = list[0];
         return `<div class="schedule-group pc-group">
           <div class="schedule-group-head pc-group-head" draggable="true" data-group-key="${escapeAttr(groupKey)}"
@@ -2059,7 +2058,7 @@
       .map(({ so, list }, position) => {
         const groupKey = `pcs:${zoneKey}|so:${so}`;
         const open = state.expanded.has(groupKey);
-        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no, locked: pcsWaitingOnPick(j) }));
+        const payload = list.map((j) => ({ pro: j.prod_order_no, wc: j.work_centre_no }));
         const customer = list.find((j) => j.source_name) || {};
         // one swatch per colour in the order, so a mixed order reads as one
         const colours = [];
@@ -2441,17 +2440,11 @@
         } catch (err) {
           return;
         }
-        const allJobs = (d && d.jobs) || [];
-        if (!allJobs.length) return;
+        const jobs = (d && d.jobs) || [];
+        if (!jobs.length) return;
         // Dropped back into the step it came from: a new priority, not a move.
         if (d.from && zone.dataset.stage && d.from.date === zone.dataset.date && d.from.stage === zone.dataset.stage) {
           await reorderPcsStep(zone, d.from.so, e.clientY);
-          return;
-        }
-        // A job waiting on picking is fixed to its day.
-        const jobs = allJobs.filter((x) => !x.locked);
-        if (!jobs.length) {
-          notifyError(null, WAITING_ON_PICK_MSG);
           return;
         }
         // Holding keeps where a job is up to; a day sets both the day and that.
@@ -3658,7 +3651,6 @@
           entryId: chunk.entry ? chunk.entry.id : null,
           confirmed: !!chunk.entry,
           chunkQty: chunk.qty,
-          locked: waitingPick && chunk.dKey !== HOLDING_DATE,
         });
         stages.forEach((st, i) => {
           const lo = passed[i];
@@ -3672,7 +3664,7 @@
             qty,
             pieceDone: finished,
             stageComplete: finished >= qty - 0.001,
-            greyed: cardBase.locked && i === 0,
+            greyed: waitingPick && chunk.dKey !== HOLDING_DATE && i === 0,
           }));
         });
 
@@ -3744,7 +3736,7 @@
     const joinBtn = card.chunks > 1
       ? `<button class="sc-btn" type="button" data-action="join" data-chunks="${card.chunks}" title="Join all ${card.chunks} pieces of this PRO back into one">🔗</button>`
       : "";
-    const actions = card.confirmed && !card.locked
+    const actions = card.confirmed
       ? `<span class="sc-actions">
           ${joinBtn}
           <button class="sc-btn" type="button" data-action="split" title="Split this chunk">✂</button>
@@ -3759,9 +3751,9 @@
         ? ` · ${fmtNum(p.done)}/${fmtNum(p.total)} finished`
         : ` · ${PIECE_VERBS[card.stage] || stageLabel(card.stage).toLowerCase()}`;
     const behindText = behind ? `<span class="sc-behind">Behind — ${fmtDayDate(parseDateKey(card.dKey))}</span>` : "";
-    return `<div class="${cls}"${progressFillStyle(p.pct)} draggable="${card.locked ? "false" : "true"}" data-locked="${card.locked ? 1 : 0}" data-card-key="${escapeAttr(cardKey)}" data-pro="${card.pro}" data-stage="${card.stage}" data-book-stage="${card.bookStage || card.stage}" data-day="${card.dKey || ""}" data-qty="${card.qty}" data-chunk-qty="${card.chunkQty ?? card.qty}" data-entry-id="${card.entryId ?? ""}" data-confirmed="${card.confirmed}" data-progress="${Math.round(p.pct * 100)}" title="${stageLabel(card.stage)} — ${fmtNum(card.qty)} door${card.qty === 1 ? "" : "s"} here${p.done ? `, ${fmtNum(p.done)} finished` : ""} — ${card.item || ""}">
+    return `<div class="${cls}"${progressFillStyle(p.pct)} draggable="true" data-card-key="${escapeAttr(cardKey)}" data-pro="${card.pro}" data-stage="${card.stage}" data-book-stage="${card.bookStage || card.stage}" data-day="${card.dKey || ""}" data-qty="${card.qty}" data-chunk-qty="${card.chunkQty ?? card.qty}" data-entry-id="${card.entryId ?? ""}" data-confirmed="${card.confirmed}" data-progress="${Math.round(p.pct * 100)}" title="${stageLabel(card.stage)} — ${fmtNum(card.qty)} door${card.qty === 1 ? "" : "s"} here${p.done ? `, ${fmtNum(p.done)} finished` : ""} — ${card.item || ""}">
       ${actions}
-      <input type="checkbox" class="schedule-card-pick" data-card-key="${escapeAttr(cardKey)}" ${picked ? "checked" : ""} ${card.locked ? "disabled" : ""} title="${card.locked ? "Waiting on picking, so it can't be moved yet" : "Select this PRO to move with others"}">
+      <input type="checkbox" class="schedule-card-pick" data-card-key="${escapeAttr(cardKey)}" ${picked ? "checked" : ""} title="Select this PRO to move with others">
       <span class="stage-dot" title="${stageLabel(card.stage)}">${STAGE_TAG_LETTER[card.stage] || ""}</span>
       <span class="sc-pro">${card.pro}</span>
       <span class="sc-so">${card.so || ""}</span>
@@ -3851,7 +3843,6 @@
       chunkQty: c.chunkQty,
       entryId: c.entryId,
       confirmed: c.confirmed,
-      locked: !!c.locked,
     }));
     const isSelected = state.selectedGroups.has(groupKey);
 
@@ -4246,10 +4237,7 @@
   // it splits that part off onto the new day. `taken` counts what earlier
   // cards in the same drag already took off each booking, so two pieces of one
   // booking dragged together don't each try to split the whole of it.
-  const WAITING_ON_PICK_MSG = "That job is waiting on picking. Complete it on the Picking tab and it can be moved.";
-
   async function applyCardMove(cardData, targetDate, taken) {
-    if (cardData.locked) return; // waiting on picking: fixed to its day until it's picked
     if (cardData.day && cardData.day === targetDate) return; // same day, nothing to move
     const stage = cardData.bookStage || cardData.stage;
     if (!cardData.confirmed || !cardData.entryId) {
@@ -4384,7 +4372,6 @@
       chunkQty: Number(card.dataset.chunkQty || card.dataset.qty),
       entryId: card.dataset.entryId || null,
       confirmed: card.dataset.confirmed === "true",
-      locked: card.dataset.locked === "1",
     };
     return type ? Object.assign({ type }, data) : data;
   }
@@ -4481,17 +4468,13 @@
         const targetDate = zone.dataset.date;
 
         const moving = data.type === "group"
-          ? (data.cards || []).filter((c) => allowedStages.includes(c.stage) && !c.locked)
+          ? (data.cards || []).filter((c) => allowedStages.includes(c.stage))
           : [data];
-        if (data.type === "group" && !moving.length && (data.cards || []).some((c) => c.locked)) {
-          notifyError(null, WAITING_ON_PICK_MSG);
-          return;
-        }
         if (!confirmLeavingLockedDay(moving, targetDate)) return;
 
         try {
           if (data.type === "group") {
-            const cards = (data.cards || []).filter((c) => allowedStages.includes(c.stage) && !c.locked);
+            const cards = (data.cards || []).filter((c) => allowedStages.includes(c.stage));
             // move sequentially, not concurrently — two concurrent creates for the
             // same PRO+stage can each read "0 already scheduled" before the other's
             // write lands, letting both succeed and double-book the job
@@ -6990,7 +6973,6 @@
             : `<input type="number" class="pick-qty" min="0" max="${i.total_qty}" step="any" value="${i.picked}" aria-label="Picked so far"> of ${fmtNum(i.total_qty)}`}</td>
           <td class="pick-actions">
             <button class="btn btn-primary pick-done" type="button">Complete</button>
-            ${state.isAdmin ? '<button class="btn pick-release" type="button" title="Take it off its day, back to Holding">Release</button>' : ""}
           </td>
         </tr>${lineRows}`;
       }).join("");
@@ -7098,19 +7080,6 @@
           if (!err.needsSignIn) pickingError(err.message || "Couldn't save that.");
           await loadPicking();
           renderPicking();
-        }
-      });
-    });
-    $$("#picking-lines .pick-release").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tr = btn.closest("tr");
-        if (!confirm(`Take ${tr.dataset.pro} off its day and back to Holding? It will need planning again.`)) return;
-        pickingError("");
-        try {
-          await postJSON("/api/picking/release", { prod_order_no: tr.dataset.pro, line: tr.dataset.line });
-          await afterPicking();
-        } catch (err) {
-          if (!err.needsSignIn) pickingError(err.message || "Couldn't release that.");
         }
       });
     });
@@ -7386,7 +7355,7 @@
       if (card.posted && dKey === HOLDING_DATE) return;
       const key = dKey + "|" + stage;
       if (!map.has(key)) map.set(key, []);
-      map.get(key).push(Object.assign({ dKey }, card, { locked: !!card.waitingPick && dKey !== HOLDING_DATE }));
+      map.get(key).push(Object.assign({ dKey }, card, { greyed: !!card.waitingPick && dKey !== HOLDING_DATE }));
     };
 
     const byProStage = new Map();
@@ -7470,15 +7439,15 @@
     const done = !!c.stageComplete;
     const behind = !done && !c.posted && c.dKey && c.dKey !== HOLDING_DATE && c.dKey < dateKey(new Date());
     const cls = "schedule-card " + (c.confirmed ? "" : "is-suggested") + (done ? " is-stage-done" : "") +
-      (behind ? " is-card-behind" : "") + (c.locked ? " is-awaiting-pick" : "");
-    const actions = c.confirmed && !c.locked
+      (behind ? " is-card-behind" : "") + (c.greyed ? " is-awaiting-pick" : "");
+    const actions = c.confirmed
       ? '<span class="sc-actions">' +
         '<button class="sc-btn" type="button" data-cav-action="split" title="Split this chunk">✂</button>' +
         '<button class="sc-btn" type="button" data-cav-action="remove" title="Unschedule">×</button>' +
         "</span>"
       : "";
     const label = CAV_LABELS[c.stage].toLowerCase();
-    const progressText = c.locked
+    const progressText = c.greyed
       ? ' · <span class="sc-wait">waiting on ' + (c.stage === CAV_STAGES[0] ? "picking" : "Prep") + "</span>"
       : done
       ? ' · <span class="sc-done">✓ ' + label + " done</span>"
@@ -7486,8 +7455,7 @@
         ? " · " + fmtNum(c.stageDone) + "/" + fmtNum(c.stageTotal) + " " + label
         : "";
     return '<div class="' + cls + '"' + progressFillStyle(pct) +
-      ' draggable="' + (c.locked ? "false" : "true") + '" data-locked="' + (c.locked ? 1 : 0) +
-      '" data-cav="1" data-pro="' + c.pro + '" data-stage="' + c.stage +
+      ' draggable="true" data-cav="1" data-pro="' + c.pro + '" data-stage="' + c.stage +
       '" data-book-stage="' + (c.bookStage || c.stage) + '" data-day="' + (c.dKey || "") +
       '" data-qty="' + c.qty + '" data-chunk-qty="' + (c.chunkQty == null ? c.qty : c.chunkQty) +
       '" data-entry-id="' + (c.entryId == null ? "" : c.entryId) +
@@ -7532,7 +7500,7 @@
         const pct = list.reduce((s, c) => s + pieceProgress(c).pct, 0) / list.length;
         const payload = list.map((c) => ({
           pro: c.pro, stage: c.stage, bookStage: c.bookStage, day: c.dKey,
-          qty: c.qty, chunkQty: c.chunkQty, entryId: c.entryId, confirmed: c.confirmed, locked: !!c.locked,
+          qty: c.qty, chunkQty: c.chunkQty, entryId: c.entryId, confirmed: c.confirmed,
         }));
         const { badge, posted } = orderBadge(list, so);
 
@@ -7674,12 +7642,7 @@
         if (!data) return;
         const target = zone.dataset.date;
         const allowed = (zone.dataset.stages || "").split(",");
-        let cards = data.type === "group" ? data.cards : [data];
-        if (cards.length && cards.every((c) => c.locked)) {
-          notifyError(null, WAITING_ON_PICK_MSG);
-          return;
-        }
-        cards = cards.filter((c) => !c.locked);
+        const cards = data.type === "group" ? data.cards : [data];
         try {
           // one at a time: two concurrent creates for the same PRO and stage can
           // each read "nothing scheduled yet" and double-book it
